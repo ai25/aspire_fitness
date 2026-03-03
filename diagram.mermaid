@@ -1,0 +1,260 @@
+erDiagram
+    %% ----------------------------
+    %% Core membership structure
+    %% ----------------------------
+
+    %% RATIONALE: Separate the person (MEMBER) from time-bounded membership periods (MEMBERSHIP),
+    %% and from pricing rules that may change over time (MEMBERSHIP_PLAN).
+    %% ASSUMPTION: A member can renew, so multiple memberships over time are allowed,
+    %% but at most one ACTIVE membership at a time (enforced by constraint/trigger).
+    MEMBER ||--o{ MEMBERSHIP : has
+    MEMBERSHIP }o--|| MEMBERSHIP_PLAN : uses
+
+    %% RATIONALE: Medical conditions can be multiple and change over time; model as a reference list + join history.
+    MEMBER ||--o{ MEMBER_MEDICAL_CONDITION : declares
+    MEMBER_MEDICAL_CONDITION }o--|| MEDICAL_CONDITION : references
+
+    %% ----------------------------
+    %% Staff and taught classes
+    %% ----------------------------
+
+    %% RATIONALE: "Each class must have ... instructor id" -> keep a single instructor at the CLASS TEMPLATE level.
+    STAFF ||--o{ FITNESS_CLASS : instructs
+
+    %% ----------------------------
+    %% Facilities and timetable sessions
+    %% ----------------------------
+
+    FACILITY_TYPE ||--o{ FACILITY : categorises
+
+    %% Weekly class bookings reserve rooms at specific times.
+    %% We model each scheduled occurrence as CLASS_SESSION (the room reservation + time slot).
+    FACILITY ||--o{ CLASS_SESSION : hosts
+    FITNESS_CLASS ||--o{ CLASS_SESSION : occurs_as
+
+    %% ----------------------------
+    %% Bookings (members attend taught sessions)
+    %% ----------------------------
+
+    MEMBER ||--o{ CLASS_BOOKING : makes
+    CLASS_SESSION ||--o{ CLASS_BOOKING : has
+
+    %% ----------------------------
+    %% Facility hire (members hire rooms for activities)
+    %% ----------------------------
+
+    MEMBER ||--o{ FACILITY_HIRE : makes
+    FACILITY ||--o{ FACILITY_HIRE : is_hired_for
+
+    %% ----------------------------
+    %% Weekly charging / billing
+    %% ----------------------------
+
+    %% Requirement states membership has an attached weekly charge composed of:
+    %% - Weekly subscription (£10)
+    %% - Extra classes (£5 per class above five free)
+    %% So we store a weekly bill (invoice) that is auditable, even if fees change later.
+    MEMBER ||--o{ WEEKLY_BILL : is_billed
+    MEMBERSHIP_PLAN ||--o{ WEEKLY_BILL : priced_by
+
+    %% We record payments separately from bills.
+    WEEKLY_BILL ||--o{ PAYMENT : is_paid_by
+
+    %% Link paid extra class items to the bill for auditability (what exactly was charged).
+    %% ASSUMPTION: Facility hire is free; only class-over-quota is billed.
+    WEEKLY_BILL ||--o{ BILL_LINE_ITEM : has
+    CLASS_BOOKING ||--o{ BILL_LINE_ITEM : may_charge
+
+
+    %% ============================
+    %% Entities
+    %% ============================
+
+    %% explicitly define "unique membership number".
+    %% This way member identity persists even if membership expires, for history/audit.
+    MEMBER {
+        string id PK
+        string membership_number UK
+        string first_name
+        string surname
+        string address
+        string phone_number
+        string email
+        date dob
+    }
+
+    %% RATIONALE: membership is time-bounded ("period of the membership").
+    %% ENFORCE: start_date <= end_date when end_date is not NULL
+    %% ENFORCE: at most one ACTIVE membership per member at a time
+    %% ASSUMPTION: end_date is NULL while ACTIVE.
+    MEMBERSHIP {
+        string id PK
+        string member_id FK
+        date start_date
+        date end_date
+        string plan_id FK
+        string status
+    }
+
+    %% Statement defines fixed fees today; plan supports future fee changes/versioning.
+    %% The bill stores the amounts used at the time (to preserve history even if plan changes later).
+    MEMBERSHIP_PLAN {
+        string id PK
+        double weekly_subscription_fee
+        int free_classes_per_week
+        double extra_class_fee
+    }
+
+    %% Role is a constrained enum here; can be normalised into STAFF_ROLE if roles evolve.
+    STAFF {
+        string id PK
+        string staff_number UK
+        string first_name
+        string surname
+        string role
+        string phone
+    }
+
+    %% NOTE
+    %% Class template (Yoga, Zumba) has unique code and max size.
+    %% Requirement says each class has "day and time of delivery".
+    %% DESIGN CHOICE: day/time are represented by CLASS_SESSION instances (schedule),
+    %% because sessions can be moved/cancelled and may use different facilities.
+    FITNESS_CLASS {
+        string id PK
+        string class_code UK
+        string name
+        string instructor_id FK
+        int duration_minutes
+        int max_class_size
+        boolean is_active
+    }
+
+    %% ENFORCE: end_datetime > start_datetime
+    %% ENFORCE (no overlap): a facility cannot host overlapping CLASS_SESSION time ranges.
+    %% Implementation note:
+    %% - PostgreSQL EXCLUDE constraint would be good here 
+    %% ENFORCE: effective session capacity = min(FACILITY_TYPE.max_capacity, FITNESS_CLASS.max_class_size)
+    %% and number of BOOKED/ATTENDED bookings must not exceed it.
+    CLASS_SESSION {
+        string id PK
+        string class_id FK
+        string facility_id FK
+        datetime start_datetime
+        datetime end_datetime
+        string status
+    }
+
+    %% RATIONALE: booking/attendance is separate from session state.
+    %% ENFORCE: unique(member_id, session_id) (no double booking same session)
+    %% RATIONALE: week_start_date makes per-week rules enforceable and billing straightforward.
+    %% ASSUMPTION: "week" is a fixed club definition (e.g., Monday–Sunday) and week_start_date is derived accordingly.
+    %% BUSINESS RULE: each member can book up to MEMBERSHIP_PLAN.free_classes_per_week per week for free.
+    %% BILLING POLICY ASSUMPTION:
+    %% - only BOOKED/ATTENDED/NO_SHOW count; CANCELLED does not count if cancelled before cut-off.
+    %% This schema supports either; enforcement happens via queries/constraints + billing logic.
+    CLASS_BOOKING {
+        string id PK
+        string member_id FK
+        string session_id FK
+        date week_start_date
+        datetime booked_at
+        datetime cancelled_at
+        datetime attended_at
+        string booking_status
+    }
+
+    %% NOTE: broader business includes gym/spa; we can add types later if the scope expands.
+    FACILITY_TYPE {
+        string id PK
+        string type_name UK
+        int max_capacity
+    }
+
+    %% RATIONALE: supports multiple physical rooms of same type if Aspire expands.
+    FACILITY {
+        string id PK
+        string facility_type_id FK
+        string name UK
+    }
+
+    %% ENFORCE: end_datetime > start_datetime
+    %% ENFORCE (business): (end_datetime - start_datetime) <= 2 hours
+    %% RATIONALE: week_start_date enables "one facility per week" enforcement.
+    %% ENFORCE (business): unique(member_id, week_start_date) WHERE booking_status != 'CANCELLED'
+    %% (exact predicate would technically depend on Aspire cancellation policy)
+    %% ENFORCE (no overlap): a facility cannot have overlapping FACILITY_HIRE time ranges.
+    %% ENFORCE (no overlap with classes): FACILITY_HIRE must not overlap CLASS_SESSION in same facility.
+    %% Implementation note: same as above—EXCLUDE constraints in PostgreSQL.
+    %% ASSUMPTION: facility hire is free, so no price fields here.
+    FACILITY_HIRE {
+        string id PK
+        string member_id FK
+        string facility_id FK
+        date week_start_date
+        string activity_type
+        datetime start_datetime
+        datetime end_datetime
+        datetime booked_at
+        datetime cancelled_at
+        string booking_status
+    }
+
+    %% RATIONALE: stores the actual weekly charge (auditable) rather than only the fee rules.
+    %% ASSUMPTION: a bill is produced only when a member has an ACTIVE membership covering that week.
+    %% ENFORCE: unique(member_id, week_start_date) (one bill per member per week)
+    %% NOTE: amounts copied from plan at bill creation time to preserve history.
+    WEEKLY_BILL {
+        string id PK
+        string member_id FK
+        string plan_id FK
+        date week_start_date
+        date week_end_date
+        double subscription_amount
+        int free_classes_allowed
+        int extra_classes_count
+        double extra_classes_amount
+        double total_amount
+        datetime created_at
+        string status
+    }
+
+    %% RATIONALE: explicit linkage from billed extras to the specific class booking(s).
+    %% ASSUMPTION: only extra classes produce line items; subscription is stored at bill header for simplicity.
+    %% ENFORCE: unique(bill_id, booking_id) to prevent charging the same booking twice.
+    BILL_LINE_ITEM {
+        string id PK
+        string bill_id FK
+        string booking_id FK
+        string item_type
+        double unit_amount
+        int quantity
+        double line_total
+    }
+
+    %% ASSUMPTION: partial payments are allowed; bill status derived from sum(payments) vs total_amount.
+    PAYMENT {
+        string id PK
+        string bill_id FK
+        double amount
+        datetime paid_at
+        string method
+        string reference
+    }
+
+    %% RATIONALE: reference list to standardise condition names.
+    MEDICAL_CONDITION {
+        string id PK
+        string name UK
+        string notes
+    }
+
+    %% RATIONALE: supports multiple conditions and updates over time.
+    MEMBER_MEDICAL_CONDITION {
+        string id PK
+        string member_id FK
+        string condition_id FK
+        string details
+        date active_from
+        date active_to
+    }

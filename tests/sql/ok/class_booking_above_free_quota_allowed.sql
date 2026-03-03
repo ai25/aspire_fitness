@@ -1,0 +1,80 @@
+-- free_classes_per_week is a billing threshold, not a booking limit; extra bookings remain valid and billable.
+BEGIN;
+
+INSERT INTO member (id, membership_number, first_name, surname)
+VALUES ('aaaa1111-0000-0000-0000-000000000001', 'M-QUOTA-1', 'Alex', 'Member');
+
+INSERT INTO membership_plan (id, weekly_subscription_fee, free_classes_per_week, extra_class_fee)
+VALUES ('bbbb1111-0000-0000-0000-000000000001', 25.00, 5, 6.00);
+
+INSERT INTO membership (id, member_id, start_date, end_date, plan_id, status)
+VALUES ('cccc1111-0000-0000-0000-000000000001', 'aaaa1111-0000-0000-0000-000000000001', DATE '2025-01-01', NULL, 'bbbb1111-0000-0000-0000-000000000001', 'ACTIVE');
+
+INSERT INTO staff (id, staff_number, first_name, surname, role)
+VALUES ('dddd1111-0000-0000-0000-000000000001', 'S-QUOTA-1', 'Pat', 'Trainer', 'INSTRUCTOR');
+
+INSERT INTO fitness_class (id, class_code, name, instructor_id, duration_minutes, max_class_size)
+VALUES ('eeee1111-0000-0000-0000-000000000001', 'C-QUOTA-1', 'Conditioning', 'dddd1111-0000-0000-0000-000000000001', 60, 20);
+
+INSERT INTO facility_type (id, type_name, max_capacity)
+VALUES ('ffff1111-0000-0000-0000-000000000001', 'Quota Studio', 20);
+
+INSERT INTO facility (id, facility_type_id, name)
+VALUES ('11111111-2222-3333-4444-555555555555', 'ffff1111-0000-0000-0000-000000000001', 'Quota Facility');
+
+INSERT INTO class_session (id, class_id, facility_id, start_datetime, end_datetime, status)
+VALUES
+  ('10000000-0000-0000-0000-000000000001', 'eeee1111-0000-0000-0000-000000000001', '11111111-2222-3333-4444-555555555555', TIMESTAMPTZ '2025-03-04 08:00:00+00', TIMESTAMPTZ '2025-03-04 09:00:00+00', 'SCHEDULED'),
+  ('10000000-0000-0000-0000-000000000002', 'eeee1111-0000-0000-0000-000000000001', '11111111-2222-3333-4444-555555555555', TIMESTAMPTZ '2025-03-04 09:00:00+00', TIMESTAMPTZ '2025-03-04 10:00:00+00', 'SCHEDULED'),
+  ('10000000-0000-0000-0000-000000000003', 'eeee1111-0000-0000-0000-000000000001', '11111111-2222-3333-4444-555555555555', TIMESTAMPTZ '2025-03-04 10:00:00+00', TIMESTAMPTZ '2025-03-04 11:00:00+00', 'SCHEDULED'),
+  ('10000000-0000-0000-0000-000000000004', 'eeee1111-0000-0000-0000-000000000001', '11111111-2222-3333-4444-555555555555', TIMESTAMPTZ '2025-03-04 11:00:00+00', TIMESTAMPTZ '2025-03-04 12:00:00+00', 'SCHEDULED'),
+  ('10000000-0000-0000-0000-000000000005', 'eeee1111-0000-0000-0000-000000000001', '11111111-2222-3333-4444-555555555555', TIMESTAMPTZ '2025-03-04 12:00:00+00', TIMESTAMPTZ '2025-03-04 13:00:00+00', 'SCHEDULED'),
+  ('10000000-0000-0000-0000-000000000006', 'eeee1111-0000-0000-0000-000000000001', '11111111-2222-3333-4444-555555555555', TIMESTAMPTZ '2025-03-04 13:00:00+00', TIMESTAMPTZ '2025-03-04 14:00:00+00', 'SCHEDULED');
+
+INSERT INTO class_booking (id, member_id, session_id, week_start_date, booking_status)
+VALUES
+  ('20000000-0000-0000-0000-000000000001', 'aaaa1111-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', DATE '2025-03-03', 'BOOKED'),
+  ('20000000-0000-0000-0000-000000000002', 'aaaa1111-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002', DATE '2025-03-03', 'BOOKED'),
+  ('20000000-0000-0000-0000-000000000003', 'aaaa1111-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000003', DATE '2025-03-03', 'BOOKED'),
+  ('20000000-0000-0000-0000-000000000004', 'aaaa1111-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000004', DATE '2025-03-03', 'BOOKED'),
+  ('20000000-0000-0000-0000-000000000005', 'aaaa1111-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000005', DATE '2025-03-03', 'BOOKED'),
+  ('20000000-0000-0000-0000-000000000006', 'aaaa1111-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000006', DATE '2025-03-03', 'BOOKED');
+
+DO $$
+DECLARE
+  booked_count integer;
+  free_allowed integer;
+  billable_extra_count integer;
+BEGIN
+  SELECT COUNT(*)
+    INTO booked_count
+  FROM class_booking cb
+  WHERE cb.member_id = 'aaaa1111-0000-0000-0000-000000000001'
+    AND cb.week_start_date = DATE '2025-03-03'
+    AND cb.booking_status IN ('BOOKED', 'ATTENDED', 'NO_SHOW');
+
+  IF booked_count <> 6 THEN
+    RAISE EXCEPTION 'Expected 6 quota-consuming bookings, got %', booked_count;
+  END IF;
+
+  SELECT mp.free_classes_per_week
+    INTO free_allowed
+  FROM membership m
+  JOIN membership_plan mp
+    ON mp.id = m.plan_id
+  WHERE m.member_id = 'aaaa1111-0000-0000-0000-000000000001'
+    AND m.status = 'ACTIVE'
+    AND m.start_date <= DATE '2025-03-03'
+    AND (m.end_date IS NULL OR m.end_date >= DATE '2025-03-03')
+  ORDER BY m.start_date DESC
+  LIMIT 1;
+
+  billable_extra_count := GREATEST(booked_count - free_allowed, 0);
+
+  IF billable_extra_count <> 1 THEN
+    RAISE EXCEPTION 'Expected 1 billable extra class (6 booked, 5 free), got %', billable_extra_count;
+  END IF;
+END;
+$$;
+
+ROLLBACK;
